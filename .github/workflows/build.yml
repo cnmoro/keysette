@@ -1,0 +1,67 @@
+name: Build and test Keysette
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            os: windows-latest
+            file: keysette.exe
+          - platform: linux-x64
+            os: ubuntu-24.04
+            file: keysette
+          - platform: macos-arm64
+            os: macos-15
+            file: keysette
+            flags: --features bundle-sdl
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      SDL_AUDIODRIVER: dummy
+      SDL_VIDEODRIVER: dummy
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev
+      - name: Check Apple Silicon runner
+        if: runner.os == 'macOS'
+        run: test "$(uname -m)" = arm64
+      - name: Select stable Rust
+        run: rustup update stable --no-self-update
+      - name: Format
+        run: cargo +stable fmt --check
+      - name: Build release
+        run: cargo +stable build --locked --release ${{ matrix.flags }}
+      - name: Test engine
+        run: cargo +stable test --locked --release ${{ matrix.flags }}
+      - name: Exercise SDL callback and drawing
+        if: runner.os != 'Windows'
+        run: cargo +stable test --locked --release ${{ matrix.flags }} desktop_smoke -- --ignored
+      - name: Render a mix
+        shell: bash
+        run: |
+          cargo +stable run --locked --release ${{ matrix.flags }} -- --seed midnight --length 12 --demo --render check.wav --seconds 24
+          test "$(wc -c < check.wav)" -eq 4608044
+      - name: Package Unix executable
+        if: runner.os != 'Windows'
+        run: tar -czf keysette.tar.gz -C target/release keysette
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: keysette-${{ matrix.platform }}
+          path: ${{ runner.os == 'Windows' && 'target/release/keysette.exe' || 'keysette.tar.gz' }}
+          if-no-files-found: error
