@@ -355,12 +355,12 @@ fn desktop_smoke() {
     let sdl = sdl2::init().unwrap();
     let output = device(&sdl, cfg, app.c.clone()).unwrap();
     output.resume();
-    for n in 1..=12 {
+    for n in 1..=24 {
         app.c.tap.store(n * 100_000, Relaxed);
         thread::sleep(Duration::from_millis(100));
     }
     output.pause();
-    assert!(app.c.online.load(Relaxed) && (690..900).contains(&app.c.bpm.load(Relaxed)));
+    assert!(app.c.online.load(Relaxed) && (680..780).contains(&app.c.bpm.load(Relaxed)));
     let mut canvas = Canvas::new();
     app.c.volume.store(55, Relaxed);
     face::draw(&mut canvas, &app);

@@ -6,7 +6,7 @@ A Rust lo-fi player that follows your typing. Start writing and the beat gradual
 
 ![Keysette playing Last Steps at 105 BPM](docs/keysette.png)
 
-**Version 0.2** brings a new composer and instrument bank. The same seed will sound different from version 0.1. Keep the earlier binary if you want its original compositions.
+**Version 0.3** eases into tempo changes and keeps note tails, bass swells and melodic echoes in time. It retains the composer and instrument bank from version 0.2. Keep the version 0.1 binary to replay its original compositions.
 
 ## Play
 
@@ -67,9 +67,11 @@ cargo run --release -- --seed raindrop --render demo.wav --demo --seconds 36 --l
 
 ### Typing and tempo
 
-The first three presses establish timing without changing the beat. After at least 300 ms, Keysette estimates the pace using up to six recent gaps, rejecting extremes and giving the last pair some weight. Confidence builds as typing continues. A short pause between words leaves the groove alone. A sustained pause gradually releases the tempo. The music can rise by at most 14 BPM per second and fall by at most 11.5.
+The first three presses establish timing without changing the beat. After at least 300 ms, the [tempo controller](src/tempo.rs) combines a trimmed average of up to six gaps with the median of the last three. A single unusually long or short gap has little influence. As a pause begins, the player stops pushing toward the last typing speed. After 650–900 ms of quiet it gradually eases back to rest.
 
-In the controller test at 65–118 BPM, a burst of 10 presses per second gives about 65 BPM after half a second, 71 after one second, 85 after two, and 99 after three. These figures describe the controller, independent of sound-device latency. A continuous beat clock drives both decks. Playing faster leaves the instruments in tune.
+The controller caps the rise at 7.5 BPM per second and the fall at 5.5, with gentler limits at low tempos. Two smoothing stages round off starts, stops and changes of direction. In the 65–118 BPM test, continuous typing at 10 presses per second gives about 66 BPM after one second, 70 after two, 89 after five and 109 after ten. Device latency is separate.
+
+Both decks use one continuous beat clock. It controls when notes start, how long pitched notes ring and how quickly the bass returns after a kick. Faster passages get shorter keyboard chords and a little more percussion. Quiet repeats of the melody land on swung dotted eighths wherever there is room before the next note or chord. Sample playback speed and room reflections stay independent of the tempo, so a ramp leaves the pitch intact.
 
 ### Writing a track
 

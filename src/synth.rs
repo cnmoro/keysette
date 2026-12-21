@@ -60,18 +60,19 @@ impl Voice {
             Pad | Bass => (0, 440. * 2f32.powf((n.pitch as f32 - 69.) / 12.) / rate),
             _ => bank.select(n.sound, n.pitch, t, alt, rate),
         };
-        // Sampled instruments carry their natural decay. Gate in beats, release
-        // in seconds so the room and note tails don't speed up when typing.
+        // Body and release use beats for pitched parts, seconds for drums.
+        // Keep the physical attacks in seconds except for the pad swell.
         let (attack, body, release, cutoff) = match n.sound {
             Kick => (0.0015, 0.21, 0.032, 1850.),
             Snare => (0.001, 0.28, 0.048, 4600.),
             Rim => (0.001, 0.18, 0.04, 3900.),
             Hat | Shaker => (0.0009, 0.094, 0.026, 7100.),
             Open | Ride => (0.001, 0.54, 0.096, 6300.),
-            Bass => (0.012, 0.92, 0.077, 580.),
-            Pad => (0.31, 3.8, 0.43, 1650.),
-            Keys => (0.004, 4.6, 0.24, 2200. + n.gain * 3850.),
-            Lead => (0.003, 4.0, 0.31, 3100. + n.gain * 2200.),
+            Bass => (0.012, 1.20, 0.10, 580.),
+            Pad => (0.40, 5.0, 0.52, 1650.),
+            Keys => (0.004, 6.0, 0.28, 2200. + n.gain * 3850.),
+            Lead => (0.003, 5.3, 0.35, 3100. + n.gain * 2200.),
+            Echo => (0.010, 1.3, 0.17, 1500.),
         };
         Self {
             kind: n.sound,
@@ -81,10 +82,14 @@ impl Voice {
             sample,
             sub_step: 50. / rate,
             gate: n.gate,
-            amp: n.gain,
-            decay: decay(body, rate),
-            release: decay(release, rate),
-            rise: 1. / (rate * attack),
+            amp: if n.sound == Echo {
+                n.gain * t.space
+            } else {
+                n.gain
+            },
+            decay: 1. / body,
+            release: 1. / release,
+            rise: 1. / attack,
             transient: 1.,
             fade: decay(0.065, rate),
             cutoff: 1. - (-std::f32::consts::TAU * cutoff * t.color / rate).exp(),
@@ -93,15 +98,21 @@ impl Voice {
     }
 
     #[inline]
-    fn sample(&mut self, bank: &Bank, wow: f32, db: f32) -> f32 {
+    fn sample(&mut self, bank: &Bank, wow: f32, db: f32, dt: f32) -> f32 {
         use Sound::*;
-        self.attack = (self.attack + self.rise).min(1.);
+        let step = match self.kind {
+            Bass | Pad | Keys | Lead | Echo => db,
+            _ => dt,
+        };
+        let attack_step = if self.kind == Pad { db } else { dt };
+        self.attack = (self.attack + self.rise * attack_step).min(1.);
         self.gate -= db;
-        self.amp *= if self.gate <= 0. {
+        let loss = if self.gate <= 0. {
             self.release
         } else {
             self.decay
         };
+        self.amp -= self.amp * loss * step;
         self.transient *= self.fade;
         let b = self.transient;
         let x = match self.kind {
@@ -124,7 +135,7 @@ impl Voice {
                     return 0.;
                 };
                 self.pos += self.step
-                    * if matches!(self.kind, Keys | Lead) {
+                    * if matches!(self.kind, Keys | Lead | Echo) {
                         wow
                     } else {
                         1.
@@ -160,8 +171,6 @@ pub struct Synth {
     duck: f32,
     trigger: f32,
     attack: f32,
-    recovery: f32,
-    choke: f32,
     slow: f32,
     fast: f32,
 }
@@ -176,15 +185,22 @@ impl Synth {
             duck: 0.,
             trigger: 0.,
             attack: 1. - decay(0.004, rate),
-            recovery: decay(0.18, rate),
-            choke: decay(0.014, rate),
             slow: 0.,
             fast: 0.,
         }
     }
 
-    pub fn note(&mut self, n: Note, t: Tone, bank: &Bank) {
+    pub fn note(&mut self, mut n: Note, t: Tone, bank: &Bank, db: f32) {
         use Sound::*;
+        // Ease the rhythm section forward and shorten comping as the
+        // groove picks up. Keep the same pattern and the same melody.
+        let energy = ((db * self.rate * 60. - 64.) / 54.).clamp(0., 1.);
+        match n.sound {
+            Hat | Shaker | Open | Ride => n.gain *= 0.86 + 0.30 * energy,
+            Snare | Rim => n.gain *= 0.95 + 0.12 * energy,
+            Keys => n.gate *= 1.04 - 0.16 * energy,
+            _ => {}
+        }
         if n.sound == Kick {
             self.trigger = 1.;
         }
@@ -194,7 +210,11 @@ impl Synth {
                 || (v.kind == n.sound && v.pitch == n.pitch && matches!(n.sound, Lead | Keys))
             {
                 v.gate = 0.;
-                v.release = self.choke;
+                v.release = if v.kind == Open {
+                    1. / 0.014
+                } else {
+                    1. / 0.018
+                };
             }
         }
         let i = if self.len < self.voices.len() {
@@ -205,12 +225,15 @@ impl Synth {
                 .min_by(|&i, &j| self.voices[i].amp.total_cmp(&self.voices[j].amp))
                 .unwrap()
         };
-        self.voices[i] = Voice::start(n, t, self.rate, bank, (self.variants.next() > 0.) as usize);
+        // Repeats must not alter the choice of the next drum sample.
+        let alt = n.sound != Echo && self.variants.next() > 0.;
+        self.voices[i] = Voice::start(n, t, self.rate, bank, alt as usize);
     }
 
     pub fn sample(&mut self, db: f32, drift: f32, bank: &Bank) -> Buses {
         use Sound::*;
-        self.trigger *= self.recovery;
+        // A quarter-beat recovery keeps the bass swell behind the kick.
+        self.trigger -= self.trigger * db / 0.25;
         self.duck += self.attack * (self.trigger - self.duck);
         self.slow = (self.slow + 0.38 / self.rate).fract();
         self.fast = (self.fast + 5.33 / self.rate).fract();
@@ -219,7 +242,7 @@ impl Synth {
         let mut i = 0;
         while i < self.len {
             let v = &mut self.voices[i];
-            let s = v.sample(bank, wow, db);
+            let s = v.sample(bank, wow, db, 1. / self.rate);
             let (bus, gain) = match v.kind {
                 Kick => (&mut out.low, 1.),
                 Bass => (&mut out.low, 1. - self.duck * 0.39),
@@ -238,5 +261,37 @@ impl Synth {
             }
         }
         out
+    }
+}
+
+#[test]
+fn note_tails_follow_beats_while_pitch_follows_sample_time() {
+    use crate::{random::Seed, score::Score};
+    use Sound::*;
+    let bank = Bank::new();
+    let tone = Score::new(Seed(1)).tone;
+    let rate = 24000.;
+    for sound in [Bass, Pad, Keys, Lead, Echo] {
+        let n = Note {
+            sound,
+            pitch: 65,
+            gain: 0.5,
+            gate: 0.125,
+            ..Note::default()
+        };
+        let mut slow = Voice::start(n, tone, rate, &bank, 0);
+        let mut fast = slow;
+        // A quarter of a beat takes 6000 frames at 60 BPM and 3000 at 120.
+        for _ in 0..3000 {
+            slow.sample(&bank, 1., 1. / rate, 1. / rate);
+            fast.sample(&bank, 1., 2. / rate, 1. / rate);
+        }
+        assert_eq!(slow.pos, fast.pos, "{sound:?} changed pitch");
+        for _ in 0..3000 {
+            slow.sample(&bank, 1., 1. / rate, 1. / rate);
+        }
+        assert!(fast.amp > 0.);
+        assert!((slow.amp - fast.amp).abs() < 0.001, "{sound:?} release");
+        assert!((slow.attack - fast.attack).abs() < 0.001, "{sound:?} swell");
     }
 }

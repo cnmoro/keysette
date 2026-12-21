@@ -51,7 +51,7 @@ impl Deck {
         let tone = self.score.tone;
         while let Some(n) = self.plan.pop(beat) {
             if !self.preroll || !matches!(n.sound, Sound::Bass | Sound::Kick) {
-                self.synth.note(n, tone, bank);
+                self.synth.note(n, tone, bank, db);
             }
         }
         self.synth.sample(db, tone.drift, bank)

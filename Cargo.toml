@@ -1,6 +1,6 @@
 [package]
 name = "keysette"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 
 description = "A typing-driven, generative lo-fi player for Windows, Linux and macOS"

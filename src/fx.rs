@@ -31,9 +31,7 @@ impl Line {
 pub struct Room {
     lines: [Line; 4],
     reflections: [f32; 4],
-    echo: [Line; 2],
     early: [Line; 2],
-    returns: Stereo,
     tone: Stereo,
     dc: Stereo,
     hiss: f32,
@@ -49,9 +47,7 @@ impl Room {
         Self {
             lines: [0.0297, 0.0371, 0.0411, 0.0437].map(|s| Line::new(rate, s)),
             reflections: [0.; 4],
-            echo: [0.312, 0.463].map(|s| Line::new(rate, s)),
             early: [0.0137, 0.0229].map(|s| Line::new(rate, s)),
-            returns: [0.; 2],
             tone: [0.; 2],
             dc: [0.; 2],
             hiss: 0.,
@@ -64,18 +60,11 @@ impl Room {
     }
 
     pub fn process(&mut self, dry: Stereo, send: Stereo) -> Stereo {
-        let [l, r] = self.returns;
-        self.returns = [
-            self.echo[0].push(send[1] + r * 0.29, 0.19),
-            self.echo[1].push(send[0] + l * 0.29, 0.20),
-        ];
-
         let [a, b, c, d] = self.reflections;
         // Orthonormal Hadamard feedback matrix with high-frequency absorption.
         let input = [a + b + c + d, a - b + c - d, a + b - c - d, a - b - c + d];
         for (i, v) in input.into_iter().enumerate() {
-            let inject = send[i % 2] + self.returns[i % 2] * 0.33;
-            self.reflections[i] = self.lines[i].push(v * 0.368 + inject, 0.31);
+            self.reflections[i] = self.lines[i].push(v * 0.368 + send[i % 2], 0.31);
         }
         let air = self.noise.next();
         self.hiss += 0.42 * (air - self.hiss);
@@ -87,8 +76,8 @@ impl Room {
         // Short, asymmetric reflections give mono recordings space, while
         // the kick and bass stay dry and centered.
         let wet = [
-            (a + c) * 0.45 + l * 0.43 + self.early[0].push(send[1], 0.36) * 0.68,
-            (b + d) * 0.45 + r * 0.43 + self.early[1].push(send[0], 0.37) * 0.68,
+            (a + c) * 0.45 + self.early[0].push(send[1], 0.36) * 0.68,
+            (b + d) * 0.45 + self.early[1].push(send[0], 0.37) * 0.68,
         ];
         let mut output = [0.; 2];
         for i in 0..2 {

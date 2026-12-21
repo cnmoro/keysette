@@ -74,7 +74,7 @@ impl Bank {
         use Sound::*;
         let i = match sound {
             Keys => self.nearest(t.keys, pitch),
-            Lead => self.nearest(t.lead, pitch),
+            Lead | Echo => self.nearest(t.lead, pitch),
             Kick => 20 + t.kit,
             Snare => 22 + t.kit,
             Rim => 24 + alt,
@@ -86,7 +86,7 @@ impl Bank {
         };
         let sample = &self.0[i];
         let ratio = match sound {
-            Keys | Lead => 2f32.powf((pitch - sample.root) as f32 / 12.),
+            Keys | Lead | Echo => 2f32.powf((pitch - sample.root) as f32 / 12.),
             Kick => t.drum_pitch * 0.83,
             Snare | Rim => t.drum_pitch * 0.89,
             _ => t.drum_pitch,

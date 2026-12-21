@@ -145,20 +145,69 @@ impl Line {
             } else {
                 self.notes[i + 1].tick - n.tick
             };
-            let gate = gap.min(16 - tick).min(7) as f32 * 0.205;
-            out.put(
-                tick,
-                0.025,
-                Note {
-                    pitch: n.pitch,
-                    sound: Sound::Lead,
-                    gain: gain * n.accent,
-                    gate,
-                    pan: 0.10,
-                    ..Note::default()
-                },
-            );
+            let space = gap.min(16 - tick);
+            let lead = Note {
+                pitch: n.pitch,
+                sound: Sound::Lead,
+                gain: gain * n.accent,
+                gate: space.min(7) as f32 * 0.205,
+                pan: 0.10,
+                ..Note::default()
+            };
+            out.put(tick, 0.025, lead);
+
+            // Play quiet dotted-eighth repeats on the same swung grid.
+            // Leave a sixteenth clear before the next attack or chord.
+            // Replaying the sample avoids bending pitch as the tempo moves.
+            for (delay, level, pan) in [(3, 0.62, -0.56), (6, 0.23, 0.48)] {
+                if delay + 1 >= space {
+                    break;
+                }
+                out.put(
+                    tick + delay,
+                    0.025,
+                    Note {
+                        sound: Sound::Echo,
+                        gain: lead.gain * level,
+                        pan,
+                        gate: ((space - delay - 1) as f32 * 0.25).min(0.58),
+                        ..lead
+                    },
+                );
+            }
         }
+    }
+}
+
+#[test]
+fn echoes_follow_swing_and_leave_room_for_the_next_attack() {
+    let mut line = Line {
+        notes: [Point::default(); MAX],
+        len: 3,
+    };
+    for (i, tick) in [0, 8, 11].into_iter().enumerate() {
+        line.notes[i] = Point {
+            tick,
+            pitch: 65 + i as i32,
+            accent: 1.,
+            ..Point::default()
+        };
+    }
+    let mut out = Bar::new();
+    out.swing = [0., 0.045, 0.06, 0.045];
+    line.play(0, 0, 0.2, &mut out);
+    let mut repeats = Vec::new();
+    while let Some(n) = out.pop(4.) {
+        if n.sound == Sound::Echo {
+            repeats.push(n);
+        }
+    }
+    assert_eq!(repeats.len(), 3);
+    for (n, (tick, pitch)) in repeats.iter().zip([(3, 65), (6, 65), (14, 67)]) {
+        let expected = tick as f32 * 0.25 + out.swing[tick % 4] + 0.025;
+        assert!((n.beat - expected).abs() < 1e-5);
+        assert_eq!(n.pitch, pitch);
+        assert!(n.beat + n.gate < if pitch == 65 { 2. } else { 4. });
     }
 }
 

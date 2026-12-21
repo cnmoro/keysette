@@ -23,6 +23,7 @@ pub enum Sound {
     Keys,
     Pad,
     Lead,
+    Echo,
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
