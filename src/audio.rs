@@ -182,7 +182,7 @@ fn wasapi_smoke() {
         thread::sleep(Duration::from_millis(100));
     }
     let fast = c.bpm.load(Relaxed);
-    thread::sleep(Duration::from_millis(1500));
+    thread::sleep(Duration::from_millis(3200));
     let slow = c.bpm.load(Relaxed);
     c.stop.store(true, Relaxed);
     h.join().unwrap();
@@ -193,5 +193,5 @@ fn wasapi_smoke() {
         fast as f32 / 10.,
         slow as f32 / 10.
     );
-    assert!(online && fast > 1050 && slow < 720);
+    assert!(online && (700..860).contains(&fast) && slow < 680);
 }

@@ -139,7 +139,7 @@ pub(super) fn draw(c: &mut Canvas, a: &App) {
             "Train", "Dusk", "Clouds", "Hours", "Porch", "Vinyl", "Tide"
         ])
     );
-    let (key, mode, keys) = Score::new(seed).label();
+    let (key, mode, keys) = Score::label(seed);
     let [one, two, three] = rng.pick(&[
         [ORANGE, GOLD, 0x50af9d],
         [0xd56f77, 0xf2a26a, 0x567e97],

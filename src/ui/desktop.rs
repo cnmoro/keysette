@@ -360,7 +360,7 @@ fn desktop_smoke() {
         thread::sleep(Duration::from_millis(100));
     }
     output.pause();
-    assert!(app.c.online.load(Relaxed) && app.c.bpm.load(Relaxed) > 1030);
+    assert!(app.c.online.load(Relaxed) && (690..900).contains(&app.c.bpm.load(Relaxed)));
     let mut canvas = Canvas::new();
     app.c.volume.store(55, Relaxed);
     face::draw(&mut canvas, &app);

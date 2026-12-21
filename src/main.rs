@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 #[cfg(windows)]
 mod audio;
+mod bank;
 mod engine;
 mod fx;
 mod random;
@@ -25,7 +26,8 @@ const HELP: &str = "Keysette   /   Generative lo-fi\n\n\
 --fixed             Start with keyboard input disabled\n\n\
 --render FILE  Write a stereo WAV instead of opening the player\n\
 --seconds N    Duration to render (default 32)\n\
---demo            Simulate typing during a WAV render";
+--demo            Simulate typing during a WAV render\n\
+--credits          Show instrument sources and licenses";
 
 fn run() -> Result<(), String> {
     let mut conf = Config {
@@ -61,6 +63,10 @@ fn run() -> Result<(), String> {
             "--render" => path = Some(PathBuf::from(value()?)),
             "--fixed" => conf.follow = false,
             "--demo" => demo = true,
+            "--credits" => {
+                message(include_str!("../assets/CREDITS.md"));
+                return Ok(());
+            }
             "--help" | "-h" => {
                 message(HELP);
                 return Ok(());

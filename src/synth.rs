@@ -1,3 +1,4 @@
+use crate::bank::Bank;
 use crate::score::{Note, Sound, Tone};
 
 pub type Stereo = [f32; 2];
@@ -36,80 +37,64 @@ struct Voice {
     pitch: i32,
     pan: Stereo,
     step: f32,
-    phase: f32,
-    mod_phase: f32,
+    pos: f32,
+    body_phase: f32,
+    sample: usize,
     gate: f32,
     amp: f32,
     decay: f32,
     release: f32,
     attack: f32,
     rise: f32,
-    bright: f32,
+    transient: f32,
     fade: f32,
-    color: f32,
-    ratio: f32,
-    patch: usize,
     lp: f32,
-    hp: f32,
+    cutoff: f32,
+    sub_step: f32,
 }
 
 impl Voice {
-    fn start(n: Note, t: Tone, rate: f32) -> Self {
+    fn start(n: Note, t: Tone, rate: f32, bank: &Bank, alt: usize) -> Self {
         use Sound::*;
-        // Frequency, attack, body, transient, release, modulator ratio, patch.
-        let hz = 440. * 2f32.powf((n.pitch as f32 - 69.) / 12.);
-        let (freq, attack, body, transient, release, ratio, patch) = match n.sound {
-            Kick => (t.kick, 0.0014, 0.117, 0.022, 0.06, 2., 0),
-            Snare => (t.snare, 0.0012, 0.079, 0.039, 0.05, 1.52, 0),
-            Rim => (t.snare * 2.21, 0.0009, 0.046, 0.017, 0.04, 1.64, 0),
-            Hat => (6900., 0.0012, 0.033, 0.009, 0.015, 1.32, 0),
-            Open => (6280., 0.0021, 0.124, 0.042, 0.021, 1.42, 0),
-            Shaker => (4400., 0.014, 0.052, 0.020, 0.03, 1.7, 0),
-            Bass => (hz, 0.007, 0.57 * t.decay, 0.083, 0.060, 2., 0),
-            Pad => (hz, 0.32, 3.4, 0.80, 0.49, 1.005, 0),
-            Keys => (
-                hz,
-                [0.007, 0.010, 0.026, 0.004][t.keyboard],
-                [1.22, 0.92, 1.51, 0.57][t.keyboard] * t.decay,
-                0.21,
-                0.16,
-                [2.002, 1.002, 0.997, 2.001][t.keyboard],
-                t.keyboard,
-            ),
-            Lead => (
-                hz,
-                [0.007, 0.004, 0.075, 0.004, 0.018][t.lead],
-                [0.98, 0.62, 1.69, 0.43, 1.04][t.lead] * t.decay,
-                0.19,
-                0.22,
-                [3.993, 2.002, 1.004, 3.006, 1.996][t.lead],
-                t.lead,
-            ),
+        let (sample, step) = match n.sound {
+            Pad | Bass => (0, 440. * 2f32.powf((n.pitch as f32 - 69.) / 12.) / rate),
+            _ => bank.select(n.sound, n.pitch, t, alt, rate),
+        };
+        // Sampled instruments carry their natural decay. Gate in beats, release
+        // in seconds so the room and note tails don't speed up when typing.
+        let (attack, body, release, cutoff) = match n.sound {
+            Kick => (0.0015, 0.21, 0.032, 1850.),
+            Snare => (0.001, 0.28, 0.048, 4600.),
+            Rim => (0.001, 0.18, 0.04, 3900.),
+            Hat | Shaker => (0.0009, 0.094, 0.026, 7100.),
+            Open | Ride => (0.001, 0.54, 0.096, 6300.),
+            Bass => (0.012, 0.92, 0.077, 580.),
+            Pad => (0.31, 3.8, 0.43, 1650.),
+            Keys => (0.004, 4.6, 0.24, 2200. + n.gain * 3850.),
+            Lead => (0.003, 4.0, 0.31, 3100. + n.gain * 2200.),
         };
         Self {
             kind: n.sound,
             pitch: n.pitch,
+            pan: [(1. - n.pan).sqrt(), (1. + n.pan).sqrt()],
+            step,
+            sample,
+            sub_step: 50. / rate,
             gate: n.gate,
-            step: freq / rate,
             amp: n.gain,
             decay: decay(body, rate),
-            bright: 1.,
-            fade: decay(transient, rate),
             release: decay(release, rate),
             rise: 1. / (rate * attack),
-            ratio,
-            patch,
-            pan: [(1. - n.pan).sqrt(), (1. + n.pan).sqrt()],
-            color: t.color,
+            transient: 1.,
+            fade: decay(0.065, rate),
+            cutoff: 1. - (-std::f32::consts::TAU * cutoff * t.color / rate).exp(),
             ..Self::default()
         }
     }
 
     #[inline]
-    fn sample(&mut self, noise: f32, wow: f32, db: f32) -> f32 {
+    fn sample(&mut self, bank: &Bank, wow: f32, db: f32) -> f32 {
         use Sound::*;
-        let b = self.bright;
-        self.bright *= self.fade;
         self.attack = (self.attack + self.rise).min(1.);
         self.gate -= db;
         self.amp *= if self.gate <= 0. {
@@ -117,61 +102,44 @@ impl Voice {
         } else {
             self.decay
         };
-        let speed = match self.kind {
-            Kick => 1. + b * (1.28 + 1.62 * b),
-            Snare | Rim => 1. + 0.32 * b,
-            Bass => 1. + 0.026 * b,
-            _ => wow,
-        };
-        self.phase += self.step * speed;
-        self.mod_phase += self.step * self.ratio * speed;
-        if self.phase >= 1. {
-            self.phase -= 1.;
-        }
-        if self.mod_phase >= 1. {
-            self.mod_phase -= 1.;
-        }
-        let p = self.phase;
-        let m = sine(self.mod_phase);
-        let c = self.color;
-        let v = match self.kind {
-            Kick => sine(p) + 0.16 * b * m + 0.09 * b * b * noise,
-            Snare | Rim => {
-                self.lp += 0.52 * (noise - self.lp);
-                self.hp += 0.11 * (self.lp - self.hp);
-                if self.kind == Rim {
-                    0.53 * sine(p) + 0.30 * m + 0.36 * (self.lp - self.hp)
+        self.transient *= self.fade;
+        let b = self.transient;
+        let x = match self.kind {
+            Bass => {
+                self.pos = (self.pos + self.step * (1. + 0.012 * b)).fract();
+                let p = self.pos;
+                0.79 * sine(p)
+                    + 0.235 * sine(p * 2.)
+                    + 0.115 * (0.43 + b) * sine(3. * p)
+                    + 0.058 * b * sine(5. * p)
+            }
+            Pad => {
+                self.pos = (self.pos + self.step * wow).fract();
+                self.body_phase = (self.body_phase + self.step * wow * 0.995).fract();
+                0.52 * sine(self.pos) + 0.48 * sine(self.body_phase) + 0.12 * sine(2. * self.pos)
+            }
+            _ => {
+                let Some(raw) = bank.read(self.sample, self.pos) else {
+                    self.amp = 0.;
+                    return 0.;
+                };
+                self.pos += self.step
+                    * if matches!(self.kind, Keys | Lead) {
+                        wow
+                    } else {
+                        1.
+                    };
+                if self.kind == Kick {
+                    self.body_phase =
+                        (self.body_phase + self.sub_step * (1. + 0.93 * b * b * b)).fract();
+                    raw * 0.73 + 0.53 * b.sqrt() * sine(self.body_phase)
                 } else {
-                    (sine(p) * 0.58 + 0.26 * m) * b + (self.lp - self.hp) * 1.48
+                    raw
                 }
             }
-            Hat | Open | Shaker => {
-                self.lp += 0.54 * (noise - self.lp);
-                let air = noise - self.lp;
-                1.51 * air + 0.19 * sine(p) * m
-            }
-            Bass => 0.86 * sine(p + (0.016 + 0.029 * b) * m) + 0.17 * m + 0.083 * b * sine(3. * p),
-            Pad => 0.53 * sine(p) + 0.47 * m + 0.14 * sine(2. * p) + 0.061 * sine(3. * p),
-            Keys => match self.patch {
-                0 => sine(p + (0.023 + 0.125 * b) * m * c) + 0.10 * m,
-                1 => 0.66 * sine(p) + 0.31 * m + 0.31 * c * sine(p * 2.) + b * 0.134 * sine(p * 3.),
-                2 => 0.57 * sine(p + 0.044 * sine(p * 2.)) + 0.41 * m + 0.21 * c * sine(3. * p),
-                _ => {
-                    sine(p + 0.063 * c * m * b)
-                        + 0.29 * m
-                        + 0.155 * b * sine(3. * p)
-                        + 0.037 * noise * b * b
-                }
-            },
-            Lead => match self.patch {
-                0 => sine(p + 0.081 * c * b * m) + 0.16 * b * m,
-                1 => sine(p + 0.11 * c * b * m) + 0.20 * m + 0.07 * sine(3. * p),
-                2 => 0.55 * sine(p) + 0.42 * m + 0.21 * c * sine(p * 2.),
-                3 => sine(p + 0.071 * b * m) + 0.27 * b * m + 0.17 * c * sine(2. * p),
-                _ => sine(p + 0.068 * m * c) + 0.11 * sine(2. * p),
-            },
         };
-        v * self.amp * self.attack
+        self.lp += self.cutoff * (x - self.lp);
+        self.lp * self.amp * self.attack
     }
 }
 
@@ -187,9 +155,11 @@ pub struct Buses {
 pub struct Synth {
     voices: [Voice; 40],
     len: usize,
-    noise: Noise,
+    variants: Noise,
     rate: f32,
     duck: f32,
+    trigger: f32,
+    attack: f32,
     recovery: f32,
     choke: f32,
     slow: f32,
@@ -201,20 +171,22 @@ impl Synth {
         Self {
             voices: [Voice::default(); 40],
             len: 0,
-            noise: Noise::new(seed),
+            variants: Noise::new(seed),
             rate,
             duck: 0.,
-            recovery: decay(0.144, rate),
+            trigger: 0.,
+            attack: 1. - decay(0.004, rate),
+            recovery: decay(0.18, rate),
             choke: decay(0.014, rate),
             slow: 0.,
             fast: 0.,
         }
     }
 
-    pub fn note(&mut self, n: Note, t: Tone) {
+    pub fn note(&mut self, n: Note, t: Tone, bank: &Bank) {
         use Sound::*;
         if n.sound == Kick {
-            self.duck = 1.;
+            self.trigger = 1.;
         }
         for v in &mut self.voices[..self.len] {
             if (v.kind == Bass && n.sound == Bass)
@@ -233,12 +205,13 @@ impl Synth {
                 .min_by(|&i, &j| self.voices[i].amp.total_cmp(&self.voices[j].amp))
                 .unwrap()
         };
-        self.voices[i] = Voice::start(n, t, self.rate);
+        self.voices[i] = Voice::start(n, t, self.rate, bank, (self.variants.next() > 0.) as usize);
     }
 
-    pub fn sample(&mut self, db: f32, drift: f32) -> Buses {
+    pub fn sample(&mut self, db: f32, drift: f32, bank: &Bank) -> Buses {
         use Sound::*;
-        self.duck *= self.recovery;
+        self.trigger *= self.recovery;
+        self.duck += self.attack * (self.trigger - self.duck);
         self.slow = (self.slow + 0.38 / self.rate).fract();
         self.fast = (self.fast + 5.33 / self.rate).fract();
         let wow = 1. + drift * (sine(self.slow) + 0.24 * sine(self.fast));
@@ -246,13 +219,13 @@ impl Synth {
         let mut i = 0;
         while i < self.len {
             let v = &mut self.voices[i];
-            let s = v.sample(self.noise.next(), wow, db);
+            let s = v.sample(bank, wow, db);
             let (bus, gain) = match v.kind {
                 Kick => (&mut out.low, 1.),
-                Bass => (&mut out.low, 1. - self.duck * 0.52),
+                Bass => (&mut out.low, 1. - self.duck * 0.39),
                 Rim | Snare => (&mut out.back, 1.),
-                Hat | Open | Shaker => (&mut out.high, 1.),
-                _ => (&mut out.music, 1. - self.duck * 0.24),
+                Hat | Open | Shaker | Ride => (&mut out.high, 1.),
+                _ => (&mut out.music, 1. - self.duck * 0.17),
             };
             for (sample, pan) in bus.iter_mut().zip(v.pan) {
                 *sample += s * pan * gain;

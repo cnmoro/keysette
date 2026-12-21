@@ -32,6 +32,7 @@ pub struct Room {
     lines: [Line; 4],
     reflections: [f32; 4],
     echo: [Line; 2],
+    early: [Line; 2],
     returns: Stereo,
     tone: Stereo,
     dc: Stereo,
@@ -49,6 +50,7 @@ impl Room {
             lines: [0.0297, 0.0371, 0.0411, 0.0437].map(|s| Line::new(rate, s)),
             reflections: [0.; 4],
             echo: [0.312, 0.463].map(|s| Line::new(rate, s)),
+            early: [0.0137, 0.0229].map(|s| Line::new(rate, s)),
             returns: [0.; 2],
             tone: [0.; 2],
             dc: [0.; 2],
@@ -81,8 +83,13 @@ impl Room {
         if air > 1. - 2. * self.probability {
             self.dust += self.noise.next() * 0.019;
         }
-        let surface = self.hiss * 0.0026 + self.dust;
-        let wet = [(a + c) * 0.41 + l * 0.61, (b + d) * 0.41 + r * 0.61];
+        let surface = self.hiss * 0.0048 + self.dust;
+        // Short, asymmetric reflections give mono recordings space, while
+        // the kick and bass stay dry and centered.
+        let wet = [
+            (a + c) * 0.45 + l * 0.43 + self.early[0].push(send[1], 0.36) * 0.68,
+            (b + d) * 0.45 + r * 0.43 + self.early[1].push(send[0], 0.37) * 0.68,
+        ];
         let mut output = [0.; 2];
         for i in 0..2 {
             let input = dry[i] + wet[i] + surface;

@@ -2,9 +2,11 @@
 
 [![Build and test](https://github.com/cnmoro/keysette/actions/workflows/build.yml/badge.svg)](https://github.com/cnmoro/keysette/actions/workflows/build.yml)
 
-A tiny Rust lo-fi player that follows your typing. Open it, start writing, and the beat picks up. Pause to think and the groove eases back to 64 BPM. The music keeps playing until you stop it.
+A Rust lo-fi player that follows your typing. Start writing and the beat gradually picks up. Pause to think and it eases back to 64 BPM. A stray keypress leaves the tempo alone. The player and all instruments fit in a single executable.
 
 ![Keysette playing Last Steps at 105 BPM](docs/keysette.png)
+
+**Version 0.2** brings a new composer and instrument bank. The same seed will sound different from version 0.1. Keep the earlier binary if you want its original compositions.
 
 ## Play
 
@@ -58,15 +60,30 @@ cargo run --release -- --seed raindrop --render demo.wav --demo --seconds 36 --l
 | `--fixed` | Off | Start without a keyboard listener |
 | `--render FILE` | Off | Create a new stereo 48 kHz, 16-bit WAV without opening the listener, window, or audio device |
 | `--seconds N` | 32 | WAV duration, from 1 to 21600 seconds |
+| `--credits` | Off | Display instrument sources, changes and licenses |
 | `--demo` | Off | Drive a render with a repeating 32-second pattern of simulated typing and rests |
 
 ## How the music works
 
-- **Feel.** The controller blends the median of three inter-key intervals with the newest interval. Larger changes receive more weight. A missed expected stroke starts an exponential release. The tempo updates every 32 audio frames and advances a continuous beat clock. Instrument pitch stays independent of BPM.
-- **Composition.** Separate seeded streams choose the harmony, voicings, drum syncopation, motifs and timbres. Chord inversions minimize voice movement. Two-bar melodies return with variations, with different arrangements for sparse sections, bridges and turnarounds.
-- **Sound.** The synth builds keys, leads, pads, bass and percussion at playback time. The mix adds tape drift, kick ducking, filtered echoes, a four-line feedback reverb and soft saturation. There are no sample packs or network services.
-- **Transitions.** The timer cues the next bar. Two decks then run for eight beats on one clock, including during typing changes. High percussion comes in first. The backbeat changes between snares. The first deck gives up the bass before the second deck's downbeat. The harmonies crossfade into the same reverb. Each new track starts its timer at the start of the overlap.
-- **Seeds.** A phrase maps to a 128-bit seed. An odd stride in the upper 120 bits gives the automatic sequence at least 2¹²⁰ distinct seed positions before it can repeat. The low byte keeps the new pitch collection the same or a fourth or fifth away. The sequence is effectively endless, with a finite state space. A seed reproduces the composition. Reproducing a live performance also requires the same tempo input and mix cues.
+### Typing and tempo
+
+The first three presses establish timing without changing the beat. After at least 300 ms, Keysette estimates the pace using up to six recent gaps, rejecting extremes and giving the last pair some weight. Confidence builds as typing continues. A short pause between words leaves the groove alone. A sustained pause gradually releases the tempo. The music can rise by at most 14 BPM per second and fall by at most 11.5.
+
+In the controller test at 65–118 BPM, a burst of 10 presses per second gives about 65 BPM after half a second, 71 after one second, 85 after two, and 99 after three. These figures describe the controller, independent of sound-device latency. A continuous beat clock drives both decks. Playing faster leaves the instruments in tune.
+
+### Writing a track
+
+1. [Harmony](src/score/harmony.rs) builds two eight-bar progressions in related keys. It searches inversions and open voicings, penalizes large jumps, and separates close dissonances in the lower register.
+2. [Melody](src/score/melody.rs) sketches a call and response, brings the opening rhythm back and shortens the final answer. Dynamic programming picks pitches across the full phrase to balance contour, voice movement and chord tones.
+3. [The rhythm section](src/score/groove.rs) shares a two-bar accent pattern. Bass pickups anticipate chord changes. Keys alternate between rolled chords, shorter offbeats and broken chords. The [arranger](src/score.rs) varies density, leaves rests and revisits themes.
+4. [The instrument bank](src/bank.rs) contains 32 individual notes and drum hits. The engine decodes them once before playback. Both decks share the same samples, with synthesized bass and pads, tape drift, kick ducking, stereo reflections and a shared reverb.
+5. [The mixer](src/engine.rs) waits for a downbeat after the timer or a manual cue. The incoming percussion joins first. On the second bar the bass changes hands and the new track plays its opening phrase. Both decks follow one tempo throughout the eight-beat transition.
+
+A phrase maps to a 128-bit seed. An odd increment in the upper 120 bits gives the automatic sequence at least 2¹²⁰ distinct seed positions before it can repeat. The low byte keeps the next pitch collection the same or a fourth or fifth away. Reproducing a live performance also requires the same tempo input and mix cues.
+
+## Instrument credits
+
+The electric piano uses modified [jRhodes3d](https://github.com/sfzinstruments/jlearman.jRhodes3d) samples by Jeffrey Learman under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Grand piano, concert harp and jazz drum recordings are from the Versilian Community Sample Library and Virtuosity Drums under CC0. Samples were edited, level-matched, resampled and compressed. See [full credits and license links](assets/CREDITS.md), also included in the executable via `--credits`. To rebuild the optional sound bank, run `python3 tools/pack.py` with FFmpeg on PATH. Cargo uses the existing bank and requires neither Python nor FFmpeg.
 
 ## Test
 
@@ -74,4 +91,4 @@ cargo run --release -- --seed raindrop --render demo.wav --demo --seconds 36 --l
 
 ### Implementation references
 
-The controller uses an adaptive smoothing strategy inspired by the [1€ filter](https://gery.casiez.net/1euro/). Platform integrations use [Windows Raw Input](https://learn.microsoft.com/en-us/windows/win32/inputdev/using-raw-input), [WASAPI](https://learn.microsoft.com/en-us/windows/win32/coreaudio/wasapi), [Core Graphics event counters](https://developer.apple.com/documentation/coregraphics/cgeventsource) and the [Wayland keyboard focus model](https://wayland.freedesktop.org/docs/html/apa.html#protocol-spec-wl_keyboard).
+[Lofi Generator](https://lofigenerator.com/) was a listening reference. [NonStop Lofi Vibe Generator](https://github.com/AryanNanda17/NonStop-Lofi-Vibe-Generator) provided inspiration for melody continuation. Keysette uses its own local Rust composer. Platform integrations use [Windows Raw Input](https://learn.microsoft.com/en-us/windows/win32/inputdev/using-raw-input), [WASAPI](https://learn.microsoft.com/en-us/windows/win32/coreaudio/wasapi), [Core Graphics event counters](https://developer.apple.com/documentation/coregraphics/cgeventsource) and the [Wayland keyboard focus model](https://wayland.freedesktop.org/docs/html/apa.html#protocol-spec-wl_keyboard).

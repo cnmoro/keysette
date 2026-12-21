@@ -1,3 +1,4 @@
+use crate::bank::Bank;
 use crate::fx::Room;
 use crate::random::Seed;
 use crate::score::{Bar, Score, Sound};
@@ -35,18 +36,25 @@ impl Deck {
         deck
     }
     fn advance(&mut self, ending: bool) {
-        self.bar += 1;
+        // The cue bar is a pickup. Play the full first phrase from its
+        // beginning once the new deck owns the bass.
+        if !self.preroll {
+            self.bar += 1;
+        }
         self.preroll = false;
         self.score.plan(self.bar, ending, &mut self.plan);
     }
-    fn frame(&mut self, beat: f32, db: f32) -> Buses {
+    fn transition_beat(&self, beat: f32) -> f32 {
+        if self.preroll { beat } else { beat + 4. }
+    }
+    fn frame(&mut self, beat: f32, db: f32, bank: &Bank) -> Buses {
         let tone = self.score.tone;
         while let Some(n) = self.plan.pop(beat) {
             if !self.preroll || !matches!(n.sound, Sound::Bass | Sound::Kick) {
-                self.synth.note(n, tone);
+                self.synth.note(n, tone, bank);
             }
         }
-        self.synth.sample(db, tone.drift)
+        self.synth.sample(db, tone.drift, bank)
     }
 }
 
@@ -109,6 +117,7 @@ pub struct Engine {
     current: Deck,
     incoming: Option<Deck>,
     room: Room,
+    bank: Bank,
     control: u8,
     volume: f32,
     smoothing: f32,
@@ -128,6 +137,7 @@ impl Engine {
             incoming: None,
             rate,
             room: Room::new(rate),
+            bank: Bank::new(),
             control: 0,
             volume: config.volume as f32 / 100.,
             gain: 0.,
@@ -140,7 +150,7 @@ impl Engine {
     pub fn mix(&self) -> Option<f32> {
         self.incoming
             .as_ref()
-            .map(|d| (d.bar as f32 * 4. + self.beat as f32) / 8.)
+            .map(|d| d.transition_beat(self.beat as f32) / 8.)
     }
     pub fn cue(&mut self) {
         if self.incoming.is_none() {
@@ -156,7 +166,7 @@ impl Engine {
 
     fn downbeat(&mut self) {
         match self.incoming.as_mut() {
-            Some(deck) if deck.bar == 1 => {
+            Some(deck) if !deck.preroll => {
                 self.current = self.incoming.take().unwrap();
                 self.current.advance(false);
             }
@@ -187,12 +197,12 @@ impl Engine {
         let beat = self.beat as f32;
         let mut dry = [0.; 2];
         let mut send = [0.; 2];
-        let old = self.current.frame(beat, db as f32);
+        let old = self.current.frame(beat, db as f32, &self.bank);
         let old_space = self.current.score.tone.space;
         if let Some(next) = &mut self.incoming {
-            let (a, b) = Faders::mix(beat + 4. * next.bar as f32);
+            let (a, b) = Faders::mix(next.transition_beat(beat));
             // Never unmute a stale bass envelope from the percussion pre-roll.
-            let new = next.frame(beat, db as f32);
+            let new = next.frame(beat, db as f32, &self.bank);
             a.add(old, old_space, &mut dry, &mut send);
             b.add(new, next.score.tone.space, &mut dry, &mut send);
         } else {
@@ -253,6 +263,28 @@ mod tests {
         assert!((start.unwrap() - 288_000_i32).abs() <= 1);
         assert!((count - 115_200_i32).abs() <= 1);
         assert!((0.07..0.45).contains(&rms));
+    }
+
+    #[test]
+    fn pickup_does_not_consume_the_opening_phrase() {
+        let mut e = Engine::new(48_000, config());
+        e.cue();
+        e.downbeat();
+        assert_eq!(e.mix(), Some(0.));
+        let deck = e.incoming.as_ref().unwrap();
+        assert!(deck.preroll);
+        let mut direct = Deck::new(48_000., deck.score.seed, false);
+        e.downbeat();
+        assert_eq!(e.mix(), Some(0.5));
+        let next = e.incoming.as_mut().unwrap();
+        assert!(!next.preroll);
+        while let Some(note) = direct.plan.pop(4.) {
+            assert_eq!(next.plan.pop(4.), Some(note));
+        }
+        assert!(next.plan.pop(4.).is_none());
+        e.downbeat();
+        assert_eq!(e.mix(), None);
+        assert_eq!(e.current.bar, 1);
     }
 
     #[test]
